@@ -201,7 +201,7 @@ async function readDocxQuestions(file){
   if(doc.querySelector("parsererror")) throw Error("Không đọc được cấu trúc DOCX.");
   const W="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const paragraphs=[...doc.getElementsByTagNameNS(W,"p")].map(p=>{
-    let text="",redText="";
+    let text="",redText="",boldText="";
     const runs=[...p.getElementsByTagNameNS(W,"r")];
     for(const r of runs){
       const runText=[...r.getElementsByTagNameNS(W,"t")].map(t=>t.textContent).join("");
@@ -209,43 +209,78 @@ async function readDocxQuestions(file){
       const colorNode=r.getElementsByTagNameNS(W,"color")[0];
       const color=colorNode?(colorNode.getAttributeNS(W,"val")||colorNode.getAttribute("w:val")||"").toUpperCase():"";
       if(color==="FF0000"||color==="RED") redText+=runText;
+      if(r.getElementsByTagNameNS(W,"b").length) boldText+=runText;
     }
-    return {text:cleanText(text),red:cleanText(redText)};
+    return {text:cleanText(text),red:cleanText(redText),bold:cleanText(boldText)};
   }).filter(p=>p.text);
-  const isHeading=s=>/^(?:ngân hàng câu hỏi|môn học\s*:|số lượng\s*:|[IVX]+\s*[.)-]\s*)/i.test(s);
-  const isQuestion=s=>/[?:：]$/.test(s);
-  const answerKeys=s=>{
-    const cleaned=cleanText(s).replace(/^(?:đáp\s*án(?:\s*đúng)?|dap\s*an|answer)\s*[:\-]?\s*/i,"");
-    if(!/^[A-F](?:\s*[,;/]\s*[A-F])*$/i.test(cleaned)) return [];
-    return [...new Set(cleaned.match(/[A-F]/gi).map(x=>x.toUpperCase()))];
+
+  const isHeading=s=>/^(?:ngân hàng câu hỏi|môn học\s*:|số lượng\s*:|[IVXLCDM]+\s*[.)-]\s*.*(?:rổ|phần|chương|mức|câu hỏi))/i.test(s);
+  const questionPrefix=s=>s.match(/^(?:câu\s*)?(\d+)\s*[.)\-:]\s*(.+)$/i);
+  const isQuestion=p=>{
+    if(isHeading(p.text)||/^(?:đáp\s*án|dap\s*an|answer)\b/i.test(p.text)) return false;
+    const numbered=questionPrefix(p.text);
+    if(numbered && numbered[2].trim()) return true;
+    return /[?:：]$/.test(p.text);
   };
-  // The question bank uses a separate paragraph for every stem; each stem ends in ? or :.
-  // Using those boundaries avoids confusing 3-choice questions and answer-key paragraphs with stems.
-  const starts=[];
-  paragraphs.forEach((p,i)=>{if(isQuestion(p.text)&&!isHeading(p.text))starts.push(i);});
-  const qs=[];
-  starts.forEach((startIndex,n)=>{
-    const endIndex=starts[n+1]??paragraphs.length;
-    const question=paragraphs[startIndex];
-    const rows=paragraphs.slice(startIndex+1,endIndex).filter(p=>!isHeading(p.text));
-    let correct=[];
-    const options=[];
-    for(const row of rows){
-      const keyLine=answerKeys(row.red||row.text);
-      if(keyLine.length){correct=keyLine;continue;}
-      if(options.length>=6) continue;
-      const labelMatch=row.text.match(/^([A-F])\s*[.)\-:]\s*(.+)$/i);
-      const key=labelMatch?labelMatch[1].toUpperCase():letters[options.length];
-      const optionText=labelMatch?labelMatch[2].trim():row.text;
-      options.push({key,text:optionText,red:!!row.red});
-      if(row.red) correct=[...new Set([...correct,key])];
+  const answerFromLine=s=>{
+    const body=cleanText(s).replace(/^(?:đáp\s*án(?:\s*đúng)?|dap\s*an(?:\s*dung)?|answer(?:\s*key)?|correct\s*answer)\s*(?:là\s*)?[:：\-]?\s*/i,"").trim();
+    if(!body || body===s) return [];
+    // Formats such as "D. A, B, C" mean option D; "A, C" means two correct options.
+    const first=body.match(/^([A-F])\s*[.)\-:]/i);
+    if(first) return [first[1].toUpperCase()];
+    const lettersOnly=body.match(/^([A-F](?:\s*[,;/+]\s*[A-F])*)$/i);
+    if(lettersOnly) return [...new Set(body.match(/[A-F]/gi).map(x=>x.toUpperCase()))];
+    const lead=body.match(/^([A-F])\b/i);
+    return lead?[lead[1].toUpperCase()]:[];
+  };
+
+  const qs=[]; let cur=null;
+  function finish(){
+    if(cur && cur.text && cur.options.length>=2){
+      // If the explicit answer line is absent, use red/bold option formatting as a fallback.
+      if(!cur.correct){
+        const marked=cur.options.filter(o=>o.marked).map(o=>o.key);
+        if(marked.length) cur.correct=marked.join(",");
+      }
+      qs.push({id:qs.length,number:cur.number||String(qs.length+1),text:cur.text,
+        options:cur.options.map(({key,text})=>({key,text})),correct:cur.correct||null,explanation:""});
     }
-    if(options.length>=1){
-      qs.push({id:qs.length,number:String(qs.length+1),text:question.text,
-        options:options.map(({key,text})=>({key,text})),
-        correct:correct.length?correct.join(","):null,explanation:""});
+    cur=null;
+  }
+
+  for(const p of paragraphs){
+    const line=p.text;
+    if(isHeading(line)) continue;
+    if(isQuestion(p)){
+      finish();
+      const numbered=questionPrefix(line);
+      cur={number:numbered?numbered[1]:String(qs.length+1),text:numbered?numbered[2].trim():line,options:[],correct:null};
+      continue;
     }
-  });
+    if(!cur) continue;
+
+    if(/^(?:đáp\s*án(?:\s*đúng)?|dap\s*an(?:\s*dung)?|answer(?:\s*key)?|correct\s*answer)\s*[:：\-]/i.test(line)){
+      const keys=answerFromLine(line);
+      if(keys.length) cur.correct=keys.join(",");
+      continue;
+    }
+
+    const optionMatch=line.match(/^([A-F])\s*[.)\-:]\s*(.+)$/i);
+    if(optionMatch){
+      const key=optionMatch[1].toUpperCase();
+      cur.options.push({key,text:optionMatch[2].trim(),marked:!!p.red||!!p.bold});
+      continue;
+    }
+
+    // Word banks that omit A./B./C. labels: assign letters in document order.
+    if(cur.options.length<6){
+      const key=letters[cur.options.length];
+      cur.options.push({key,text:line,marked:!!p.red||!!p.bold});
+    } else if(cur.options.length){
+      cur.options[cur.options.length-1].text+=" "+line;
+    }
+  }
+  finish();
   return qs;
 }
 async function loadFile(file){
