@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Quiz Master - Luyện trắc nghiệm</title>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js"></script>
 <style>
 :root{--bg:#f4f6fb;--panel:#fff;--ink:#172033;--muted:#68738a;--line:#e5e9f2;--primary:#4658d8;--primary2:#3546bd;--good:#168653;--bad:#c13d4b;--soft:#eef0ff;--shadow:0 12px 34px rgba(30,43,90,.08)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
@@ -80,35 +81,100 @@ const $=id=>document.getElementById(id);
 const letters=["A","B","C","D","E","F"];
 function setStatus(t){$("status").textContent=t}
 function cleanText(s){return String(s||"").replace(/\u00a0/g," ").replace(/[ \t]+/g," ").trim()}
-function parseQuestions(raw){
-  raw=String(raw||"").replace(/\r/g,"\n").replace(/\u0000/g,"");
-  const lines=raw.split("\n").map(x=>x.trim()).filter(Boolean);
-  const qs=[]; let cur=null, answerPending=null;
-  const startRe=/^(?:câu|cau|question|q)\s*(\d+)\s*[\.:)\-]?\s*(.*)$/i;
-  const optionRe=/^([A-F])\s*[\.\):\-]\s*(.+)$/i;
-  const ansRe=/^(?:đáp\s*án(?:\s*đúng)?|dap\s*an|answer|correct\s*answer)\s*[:\-]\s*([A-F])\b/i;
-  function finish(){if(cur&&cur.options.length>=2){if(cur.correct==null&&answerPending)cur.correct=answerPending;qs.push(cur)}cur=null;answerPending=null}
-  for(let line of lines){
-    line=line.replace(/^[•▪]\s*/,"");
-    let m=line.match(startRe);
-    if(m){finish();cur={number:m[1],text:m[2]||"",options:[],correct:null,explanation:""};continue}
-    if(!cur)continue;
-    m=line.match(ansRe);
-    if(m){answerPending=m[1].toUpperCase();cur.correct=answerPending;continue}
-    m=line.match(optionRe);
-    if(m){
-      let val=m[2].trim(), marked=/^(?:\*|✓|✔|☑)/.test(val);
-      val=val.replace(/^(?:\*|✓|✔|☑)\s*/,"");
-      if(marked)cur.correct=m[1].toUpperCase();
-      cur.options.push({key:m[1].toUpperCase(),text:val});continue;
+
+function parseQuestions(raw) {
+  raw = String(raw || "")
+    .replace(/\u00a0/g, " ")
+    .replace(/\r/g, "\n")
+    .replace(/[ \t]+/g, " ");
+
+  const lines = raw.split("\n")
+    .map(x => x.trim())
+    .filter(Boolean);
+
+  const qs = [];
+  let cur = null;
+  let answerPending = null;
+
+  const startRe = /^(?:câu|cau|question)\s*(\d+)\s*[.:)\-]?\s*(.*)$/i;
+  const numberRe = /^(\d+)[.)]\s+(.+)$/;
+  const optionRe = /^([A-F])\s*[.)\-:]\s*(.+)$/i;
+  const ansRe = /^(?:đáp\s*án(?:\s*đúng)?|dap\s*an|answer|correct\s*answer)\s*(?:là\s*)?[:\-]?\s*([A-F])\b/i;
+
+  function finish() {
+    if (cur && cur.text && cur.options.length >= 2) {
+      if (!cur.correct && answerPending) {
+        cur.correct = answerPending;
+      }
+      qs.push(cur);
     }
-    if(/^(?:giải thích|giai thich|explanation)\s*[:\-]/i.test(line)){cur.explanation=line.replace(/^[^:\-]+[:\-]\s*/,"");continue}
-    if(cur.options.length===0)cur.text+=(cur.text?" ":"")+line;
-    else if(cur.options.length<6)cur.options[cur.options.length-1].text+=" "+line;
+    cur = null;
+    answerPending = null;
   }
+
+  for (const line of lines) {
+    let m = line.match(startRe);
+
+    if (!m) {
+      const n = line.match(numberRe);
+      if (n) m = [line, n[1], n[2]];
+    }
+
+    if (m) {
+      finish();
+      cur = {
+        number: m[1],
+        text: m[2] || "",
+        options: [],
+        correct: null,
+        explanation: ""
+      };
+      continue;
+    }
+
+    const answer = line.match(ansRe);
+    if (answer) {
+      if (cur) cur.correct = answer[1].toUpperCase();
+      else answerPending = answer[1].toUpperCase();
+      continue;
+    }
+
+    if (!cur) continue;
+
+    m = line.match(optionRe);
+
+    if (m) {
+      let value = m[2].trim();
+      const marked = /^[*✓✔☑]/.test(value);
+
+      value = value.replace(/^[*✓✔☑]\s*/, "");
+
+      if (marked) cur.correct = m[1].toUpperCase();
+
+      cur.options.push({
+        key: m[1].toUpperCase(),
+        text: value
+      });
+      continue;
+    }
+
+    if (/^(?:giải thích|giai thich|explanation)\s*[:\-]/i.test(line)) {
+      cur.explanation = line.replace(/^[^:\-]+[:\-]\s*/, "");
+      continue;
+    }
+
+    if (cur.options.length === 0) {
+      cur.text += (cur.text ? " " : "") + line;
+    } else {
+      cur.options[cur.options.length - 1].text += " " + line;
+    }
+  }
+
   finish();
-  return qs.filter(q=>q.text&&q.options.length>=2).map((q,i)=>({...q,id:i}));
+
+  return qs.map((q, i) => ({ ...q, id: i }));
 }
+
 function extractAnswerKey(raw){
   const map={}; const re=/(?:câu|cau|question)\s*(\d+)\s*[:.\-]?\s*(?:đáp\s*án)?\s*[:\-]?\s*([A-F])\b/gi;let m;
   while((m=re.exec(raw)))map[Number(m[1])]=m[2].toUpperCase();
