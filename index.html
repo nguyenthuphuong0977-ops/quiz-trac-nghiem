@@ -138,26 +138,17 @@ async function renderLibrary(){
       const open=document.createElement("button");open.type="button";open.className="secondary";open.textContent="Mở bài";
       open.addEventListener("click",()=>openCloudLesson(row));
       actions.append(open);
-      if(currentAdmin){
-        const rename=document.createElement("button");rename.type="button";rename.className="secondary";rename.textContent="Đổi tên";
-        rename.addEventListener("click",()=>renameCloudLesson(row));
-        const del=document.createElement("button");del.type="button";del.className="danger";del.textContent="Xóa";
-        del.addEventListener("click",()=>deleteCloudLesson(row));
-        actions.append(rename,del);
-      }
+      const rename=document.createElement("button");rename.type="button";rename.className="secondary";rename.textContent="Đổi tên";
+      rename.addEventListener("click",()=>renameCloudLesson(row));
+      const del=document.createElement("button");del.type="button";del.className="danger";del.textContent="Xóa";
+      del.addEventListener("click",()=>deleteCloudLesson(row));
+      actions.append(rename,del);
       card.append(info,actions);root.append(card);
     });
-    updateAdminUI();
   }catch(e){
     console.error(e);
     $("libraryStatus").textContent="Không tải được thư viện: "+(e.message||e);
   }
-}
-function updateAdminUI(){
-  $("adminStatus").textContent=currentAdmin?`Đã đăng nhập quản trị: ${currentAdmin.email}`:"Chưa đăng nhập quản trị. Mọi người vẫn có thể thêm và mở bài.";
-  $("adminLoginBtn").classList.toggle("hidden",!!currentAdmin);
-  $("adminLogoutBtn").classList.toggle("hidden",!currentAdmin);
-  $("adminEmail").disabled=!!currentAdmin;$("adminPassword").disabled=!!currentAdmin;
 }
 async function uploadCloudFile(file){
   if(!supabaseClient)throw Error("Không khởi tạo được Supabase. Kiểm tra kết nối Internet.");
@@ -203,19 +194,7 @@ async function deleteCloudLesson(row){
   if(storageError)alert("Đã xóa tên bài nhưng chưa xóa được file lưu trữ: "+storageError.message);
   await renderLibrary();
 }
-async function adminLogin(){
-  const email=$("adminEmail").value.trim(),password=$("adminPassword").value;
-  if(email.toLowerCase()!==ADMIN_EMAIL){$("adminStatus").textContent="Email này không phải email quản trị được cấu hình.";return}
-  const {data,error}=await supabaseClient.auth.signInWithPassword({email,password});
-  if(error){$("adminStatus").textContent="Đăng nhập thất bại: "+error.message;return}
-  currentAdmin=data.user;
-  if(currentAdmin.email?.toLowerCase()!==ADMIN_EMAIL){await supabaseClient.auth.signOut();currentAdmin=null;$("adminStatus").textContent="Tài khoản không có quyền quản trị.";return}
-  $("adminPassword").value="";updateAdminUI();await renderLibrary();
-}
-async function adminLogout(){
-  await supabaseClient.auth.signOut();currentAdmin=null;updateAdminUI();await renderLibrary();
-}
-if(supabaseClient){
+async if(supabaseClient){
   supabaseClient.auth.getSession().then(({data})=>{
     const user=data.session?.user;
     currentAdmin=user?.email?.toLowerCase()===ADMIN_EMAIL?user:null;
@@ -224,7 +203,6 @@ if(supabaseClient){
   supabaseClient.auth.onAuthStateChange((_event,session)=>{
     const user=session?.user;
     currentAdmin=user?.email?.toLowerCase()===ADMIN_EMAIL?user:null;
-    updateAdminUI();
   });
 }else{
   $("libraryStatus").textContent="Không tải được Supabase SDK. Kiểm tra Internet rồi tải lại trang.";
@@ -237,8 +215,6 @@ $("libraryInput").addEventListener("change",async e=>{
   e.target.value="";
 });
 $("refreshLibraryBtn").addEventListener("click",renderLibrary);
-$("adminLoginBtn").addEventListener("click",adminLogin);
-$("adminLogoutBtn").addEventListener("click",adminLogout);
 
 let allQuestions=[], quizQuestions=[], answers={}, current=0, submitted=false, lastResult=null;
 const $=id=>document.getElementById(id);
