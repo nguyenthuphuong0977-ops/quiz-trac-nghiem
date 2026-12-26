@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Quiz Master - Luyện trắc nghiệm</title>
 <script src="https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
 :root{--bg:#f4f6fb;--panel:#fff;--ink:#172033;--muted:#68738a;--line:#e5e9f2;--primary:#4658d8;--primary2:#3546bd;--good:#168653;--bad:#c13d4b;--soft:#eef0ff;--shadow:0 12px 34px rgba(30,43,90,.08)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
@@ -48,7 +49,7 @@ footer{text-align:center;color:#8992a6;font-size:12px;padding:0 16px 25px}
   <div id="status" aria-live="polite">Chưa có tài liệu. Bạn cũng có thể nhập câu hỏi thủ công bên dưới.</div>
   <details>
     <summary>Định dạng đề nên dùng (để nhận diện chính xác)</summary>
-    <p class="hint">Ví dụ:<br><b>Câu 1:</b> Thủ đô Việt Nam là gì?<br>A. Huế<br>B. Hà Nội<br>C. Đà Nẵng<br>D. TP.HCM<br><b>Đáp án: B</b><br><br>Có thể ghi đáp án trong đề bằng “Đáp án: B”, “Đáp án đúng: B” hoặc đánh dấu đáp án đúng bằng dấu * ở đầu lựa chọn (ví dụ *B. Hà Nội). Nếu file không có đáp án, bạn có thể nhập đáp án trong phần thiết lập sau khi tải.</p>
+    <p class="hint">Ví dụ:<br><b>Câu 1:</b> Thủ đô Việt Nam là gì?<br>A. Huế<br>B. Hà Nội<br>C. Đà Nẵng<br>D. TP.HCM<br><b>Đáp án: B</b><br><br>Có thể ghi đáp án bằng “Đáp án: B” hoặc đánh dấu * ở đầu lựa chọn. Với DOCX có danh sách câu hỏi riêng, website đọc cấu trúc danh sách và nhận diện đáp án được tô đỏ; câu có nhiều đáp án đỏ sẽ cho phép chọn nhiều phương án.</p>
   </details>
   <div class="row" style="margin-top:18px">
     <div class="field"><label>Tên bài thi</label><input id="quizTitle" value="Bài trắc nghiệm mới" maxlength="100"></div>
@@ -81,6 +82,81 @@ const $=id=>document.getElementById(id);
 const letters=["A","B","C","D","E","F"];
 function setStatus(t){$("status").textContent=t}
 function cleanText(s){return String(s||"").replace(/\u00a0/g," ").replace(/[ \t]+/g," ").trim()}
+
+// Đọc DOCX trực tiếp để giữ lại màu chữ và cấu trúc danh sách của Word.
+async function parseDocxFile(file){
+  if(!window.JSZip) throw Error("Không tải được thư viện đọc DOCX. Hãy tải lại trang khi có Internet.");
+  const zip=await JSZip.loadAsync(await file.arrayBuffer());
+  const entry=zip.file("word/document.xml");
+  if(!entry) throw Error("File DOCX không có nội dung Word hợp lệ.");
+  const xml=await entry.async("text");
+  const doc=new DOMParser().parseFromString(xml,"application/xml");
+  if(doc.querySelector("parsererror")) throw Error("Không đọc được cấu trúc DOCX.");
+
+  const W="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const paragraphs=[...doc.getElementsByTagNameNS(W,"p")].map(p=>{
+    let text="", red=false;
+    for(const node of p.childNodes){
+      if(node.nodeType!==1) continue;
+      if(node.namespaceURI===W && node.localName==="r"){
+        const ts=[...node.getElementsByTagNameNS(W,"t")];
+        text+=ts.map(t=>t.textContent||"").join("");
+        const colors=[...node.getElementsByTagNameNS(W,"color")];
+        if(colors.some(c=>["FF0000","C00000","RED"].includes((c.getAttributeNS(W,"val")||c.getAttribute("w:val")||"").toUpperCase()))) red=true;
+        if(node.getElementsByTagNameNS(W,"tab").length) text+=" ";
+        if(node.getElementsByTagNameNS(W,"br").length) text+="\n";
+      } else if(node.namespaceURI===W && node.localName==="hyperlink"){
+        text+=[...node.getElementsByTagNameNS(W,"t")].map(t=>t.textContent||"").join("");
+      }
+    }
+    const num=p.getElementsByTagNameNS(W,"numId")[0];
+    const numId=num?(num.getAttributeNS(W,"val")||num.getAttribute("w:val")):null;
+    return {text:cleanText(text),red,numId};
+  }).filter(p=>p.text);
+
+  const questions=[];
+  let current=null;
+  const answerLine=/^[A-F](?:\s*(?:[,;]|\bvà\b|\band\b)\s*[A-F])+$/i;
+  const finish=()=>{
+    if(current && current.options.length>=2){
+      if(!current.correct.length) current.correct=null;
+      else if(current.correct.length===1) current.correct=current.correct[0];
+      questions.push(current);
+    }
+    current=null;
+  };
+  for(const p of paragraphs){
+    // Trong file này, numId=1 chính là dòng câu hỏi; các lựa chọn thuộc những danh sách khác.
+    if(p.numId==="1"){
+      finish();
+      current={number:String(questions.length+1),text:p.text,options:[],correct:[],explanation:""};
+      continue;
+    }
+    if(!current) continue;
+    const parts=p.text.split(/\\n+/).map(x=>cleanText(x)).filter(Boolean);
+    for(let value of parts){
+      if(p.red && answerLine.test(value)){
+        const keys=(value.match(/[A-F]/gi)||[]).map(x=>x.toUpperCase());
+        current.correct.push(...keys);
+        continue;
+      }
+      const label=value.match(/^([A-F])\\s*[).:-]\\s*(.*)$/i);
+      // Paragraphs without numbering are accepted only when they explicitly label an option (A., B., C., D.).
+      if(!p.numId && !label) continue;
+      const key=label?label[1].toUpperCase():String.fromCharCode(65+current.options.length);
+      if(label) value=label[2];
+      current.options.push({key,text:value});
+      if(p.red) current.correct.push(key);
+    }
+  }
+  finish();
+  return questions.map((q,i)=>({...q,correct:q.correct?([...new Set(q.correct)]):null,id:i}));
+}
+function selectedKeys(value){
+  if(Array.isArray(value)) return value;
+  return value?[value]:[];
+}
+
 
 function parseQuestions(raw) {
   raw = String(raw || "")
@@ -191,8 +267,14 @@ async function loadFile(file){
     const ext=file.name.split(".").pop().toLowerCase();
     if(ext==="txt"){text=await file.text()}
     else if(ext==="docx"){
-      if(!window.mammoth)throw Error("Không tải được thư viện Word. Kiểm tra Internet rồi thử lại.");
-      const ab=await file.arrayBuffer();const r=await mammoth.extractRawText({arrayBuffer:ab});text=r.value;
+      const parsed=await parseDocxFile(file);
+      if(!parsed.length) throw Error("Đã đọc được file Word nhưng chưa tách được câu hỏi và lựa chọn. Kiểm tra lại cấu trúc danh sách trong Word.");
+      allQuestions=parsed;
+      $("startBtn").disabled=false;
+      $("quizTitle").value=file.name.replace(/\\.[^.]+$/,"");
+      const known=parsed.filter(q=>q.correct&&q.correct.length).length;
+      setStatus(`Đã nhận diện ${parsed.length} câu hỏi từ Word · ${known} câu có đáp án màu đỏ. Hãy kiểm tra nội dung trước khi làm.`);
+      return;
     }else if(ext==="pdf"){
       if(!window.pdfjsLib)throw Error("Không tải được thư viện PDF. Kiểm tra Internet rồi thử lại.");
       const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise;let pages=[];
@@ -233,11 +315,17 @@ function renderQuestion(){
   $("progressBar").style.width=((current+1)/total*100)+"%";
   $("options").innerHTML="";
   q.options.forEach((op,i)=>{
-    const div=document.createElement("div");div.className="option"+(answers[current]===op.key?" selected":"");
-    if(submitted&&q.correct){if(op.key===q.correct)div.classList.add("correct");else if(answers[current]===op.key)div.classList.add("wrong")}
+    const div=document.createElement("div");const selected=selectedKeys(answers[current]);div.className="option"+(selected.includes(op.key)?" selected":"");
+    if(submitted&&q.correct){const correctKeys=selectedKeys(q.correct);if(correctKeys.includes(op.key))div.classList.add("correct");else if(selected.includes(op.key))div.classList.add("wrong")}
     const letter=document.createElement("span");letter.className="letter";letter.textContent=op.key;
     const txt=document.createElement("span");txt.textContent=op.text;div.append(letter,txt);
-    if(!submitted)div.addEventListener("click",()=>{answers[current]=op.key;renderQuestion()});
+    if(!submitted)div.addEventListener("click",()=>{
+      if(selectedKeys(q.correct).length>1){
+        const next=selectedKeys(answers[current]);
+        answers[current]=next.includes(op.key)?next.filter(k=>k!==op.key):[...next,op.key];
+      }else answers[current]=op.key;
+      renderQuestion();
+    });
     $("options").append(div);
   });
   $("prevBtn").disabled=current===0;
@@ -252,7 +340,16 @@ $("finishBtn").addEventListener("click",finishQuiz);
 function finishQuiz(){
   if(submitted)return;
   submitted=true;let correct=0,wrong=0,blank=0,gradable=0;
-  quizQuestions.forEach((q,i)=>{if(!answers[i])blank++;else if(q.correct){gradable++;if(answers[i]===q.correct)correct++;else wrong++}});
+  quizQuestions.forEach((q,i)=>{
+    const chosen=selectedKeys(answers[i]);
+    if(!chosen.length) blank++;
+    else if(q.correct){
+      gradable++;
+      const expected=selectedKeys(q.correct);
+      if(chosen.length===expected.length&&chosen.every(k=>expected.includes(k))) correct++;
+      else wrong++;
+    }
+  });
   const score=gradable?correct/gradable*10:0;
   lastResult={correct,wrong,blank,gradable,score};
   $("quizPanel").classList.add("hidden");$("resultPanel").classList.remove("hidden");
@@ -266,8 +363,8 @@ $("reviewBtn").addEventListener("click",()=>{
   quizQuestions.forEach((q,i)=>{
     const d=document.createElement("div");d.className="reviewitem";
     const p=document.createElement("p");p.innerHTML=`<b>Câu ${i+1}.</b> `;p.append(document.createTextNode(q.text));d.append(p);
-    const a=document.createElement("p");a.textContent="Bạn chọn: "+(answers[i]||"Chưa trả lời");d.append(a);
-    const b=document.createElement("p");b.className=q.correct?(answers[i]===q.correct?"goodtxt":"badtxt"):"";b.textContent="Đáp án đúng: "+(q.correct||"Chưa có trong đề");d.append(b);
+    const a=document.createElement("p");a.textContent="Bạn chọn: "+(selectedKeys(answers[i]).join(", ")||"Chưa trả lời");d.append(a);
+    const b=document.createElement("p");b.className=q.correct?(answers[i]===q.correct?"goodtxt":"badtxt"):"";b.textContent="Đáp án đúng: "+(selectedKeys(q.correct).join(", ")||"Chưa có trong đề");d.append(b);
     if(q.explanation){const ex=document.createElement("p");ex.textContent="Giải thích: "+q.explanation;d.append(ex)}
     box.append(d);
   });
