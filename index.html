@@ -43,6 +43,21 @@ footer{text-align:center;color:#8992a6;font-size:12px;padding:0 16px 25px}
 <section class="panel" id="setup">
   <h1>Tạo bài trắc nghiệm</h1>
   <p class="sub">Tải tài liệu lên, hệ thống sẽ cố gắng nhận diện câu hỏi và đáp án để tạo bài luyện tập.</p>
+  <section class="panel" style="padding:17px;margin:0 0 16px;box-shadow:none;background:#fbfcff">
+    <div class="toolbar" style="margin-bottom:8px">
+      <div><h2 style="margin:0">📚 Thư viện bài ôn tập</h2><div class="hint" style="margin:3px 0 0">Các file m thêm ở đây sẽ tự lưu trên trình duyệt này.</div></div>
+      <label class="filebtn" for="libraryInput">＋ Thêm file vào thư viện</label>
+      <input id="libraryInput" type="file" accept=".docx,.txt,.pdf,.xlsx,.xls,.jpg,.jpeg,.png,.webp" multiple>
+    </div>
+    <div id="libraryList" class="row"></div>
+    <div id="libraryStatus" class="hint" aria-live="polite"></div>
+  </section>
+  <div class="row" style="margin:0 0 15px">
+    <label style="display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:700">
+      <input id="shuffleQuestions" type="checkbox" style="width:auto">
+      Đảo thứ tự câu hỏi mỗi lượt làm
+    </label>
+  </div>
   <div class="upload">
     <div style="font-size:32px">📚</div><strong>Chọn file đề thi của bạn</strong>
     <p>Hỗ trợ DOCX, PDF, XLSX, XLS, TXT và ảnh JPG/PNG</p>
@@ -82,6 +97,48 @@ footer{text-align:center;color:#8992a6;font-size:12px;padding:0 16px 25px}
 
 <script>
 "use strict";
+// Thư viện file lưu bằng IndexedDB: tự còn sau khi đóng/mở lại website trên cùng trình duyệt.
+const DB_NAME="quiz-master-library", DB_STORE="documents";
+function openLibraryDB(){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(DB_NAME,1);
+    req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(DB_STORE))req.result.createObjectStore(DB_STORE,{keyPath:"id",autoIncrement:true})};
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  });
+}
+async function libraryRequest(mode,action){
+  const db=await openLibraryDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(DB_STORE,mode),store=tx.objectStore(DB_STORE);
+    const req=action(store);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    tx.oncomplete=()=>db.close();tx.onerror=()=>reject(tx.error);
+  });
+}
+async function saveLibraryFile(file){
+  const record={name:file.name,type:file.type||"",blob:file,lastModified:file.lastModified,savedAt:Date.now()};
+  return libraryRequest("readwrite",store=>store.add(record));
+}
+async function getLibraryFiles(){return (await libraryRequest("readonly",store=>store.getAll()))||[]}
+async function deleteLibraryFile(id){await libraryRequest("readwrite",store=>store.delete(id));renderLibrary()}
+async function renderLibrary(){
+  const root=$("libraryList");if(!root)return;root.innerHTML="";
+  try{
+    const files=await getLibraryFiles();
+    if(!files.length){$("libraryStatus").textContent="Chưa có bài nào. Bấm “Thêm file vào thư viện” để lưu bài Word đầu tiên.";return}
+    $("libraryStatus").textContent=files.length+" tài liệu đã lưu tự động trên trình duyệt này.";
+    files.forEach(file=>{
+      const wrap=document.createElement("div");wrap.className="row";wrap.style.cssText="border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff;margin:4px 4px 4px 0";
+      const open=document.createElement("button");open.className="secondary";open.textContent="📄 "+file.name;open.addEventListener("click",()=>openLibraryFile(file));
+      const del=document.createElement("button");del.className="danger";del.textContent="Xóa";del.addEventListener("click",()=>{if(confirm("Xóa "+file.name+" khỏi thư viện trên trình duyệt này?"))deleteLibraryFile(file.id)});
+      wrap.append(open,del);root.append(wrap);
+    });
+  }catch(e){$("libraryStatus").textContent="Trình duyệt không hỗ trợ lưu thư viện: "+e.message}
+}
+async function openLibraryFile(record){
+  const file=new File([record.blob],record.name,{type:record.type,lastModified:record.lastModified||Date.now()});
+  await loadFile(file);
+  if(allQuestions.length){$("quizTitle").value=record.name.replace(/\.[^.]+$/,"");$("libraryStatus").textContent="Đã mở "+record.name+". Bấm “Bắt đầu làm bài” để vào ôn."}
+}
 let allQuestions=[], quizQuestions=[], answers={}, current=0, submitted=false, lastResult=null;
 const $=id=>document.getElementById(id);
 const letters=["A","B","C","D","E","F"];
@@ -320,6 +377,17 @@ async function loadFile(file){
   }catch(e){console.error(e);setStatus("Lỗi: "+e.message);allQuestions=[];$("startBtn").disabled=true}
 }
 $("fileInput").addEventListener("change",e=>{const f=e.target.files[0];if(f)loadFile(f)});
+$("libraryInput").addEventListener("change",async e=>{
+  const files=[...e.target.files];if(!files.length)return;
+  $("libraryStatus").textContent="Đang lưu "+files.length+" tài liệu…";
+  let saved=0;
+  for(const file of files){
+    try{await saveLibraryFile(file);saved++}catch(err){console.error(err)}
+  }
+  $("libraryStatus").textContent="Đã tự lưu "+saved+"/"+files.length+" tài liệu vào thư viện trên trình duyệt này.";
+  await renderLibrary();e.target.value="";
+});
+renderLibrary();
 
 function correctKeys(q){
   return q.correct ? String(q.correct).split(/[,;|]/).map(x=>x.trim().toUpperCase()).filter(Boolean) : [];
@@ -343,6 +411,9 @@ function startQuiz(){
   const limit=$("questionLimit").value;
   quizQuestions=[...allQuestions];
   if(limit!=="all")quizQuestions=quizQuestions.slice(0,Number(limit));
+  if($("shuffleQuestions").checked){
+    for(let i=quizQuestions.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[quizQuestions[i],quizQuestions[j]]=[quizQuestions[j],quizQuestions[i]];}
+  }
   answers={};current=0;submitted=false;lastResult=null;
   $("setup").classList.add("hidden");$("resultPanel").classList.add("hidden");$("quizPanel").classList.remove("hidden");
   $("quizTitleDisplay").textContent=$("quizTitle").value;
