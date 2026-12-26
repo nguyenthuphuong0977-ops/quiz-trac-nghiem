@@ -45,27 +45,12 @@ footer{text-align:center;color:#8992a6;font-size:12px;padding:0 16px 25px}
   <p class="sub">Tải tài liệu lên, hệ thống sẽ cố gắng nhận diện câu hỏi và đáp án để tạo bài luyện tập.</p>
   <section class="panel" style="padding:17px;margin:0 0 16px;box-shadow:none;background:#fbfcff">
     <div class="toolbar" style="margin-bottom:8px">
-      <div><h2 style="margin:0">📚 Thư viện bài ôn tập</h2><div class="hint" style="margin:3px 0 0">Thư viện trực tuyến – mọi thiết bị mở link đều thấy các bài đã lưu.</div></div>
-      <button id="refreshLibraryBtn" class="secondary" type="button">↻ Làm mới</button>
+      <div><h2 style="margin:0">📚 Thư viện bài ôn tập</h2><div class="hint" style="margin:3px 0 0">Các file m thêm ở đây sẽ tự lưu trên trình duyệt này.</div></div>
+      <label class="filebtn" for="libraryInput">＋ Thêm file vào thư viện</label>
+      <input id="libraryInput" type="file" accept=".docx,.txt,.pdf,.xlsx,.xls,.jpg,.jpeg,.png,.webp" multiple>
     </div>
-    <div class="row" style="margin:10px 0">
-      <div class="field"><label>Thêm bài mới (mọi người đều có thể thêm)</label><input id="libraryTitleInput" type="text" maxlength="100" placeholder="Tên bài ôn tập"></div>
-      <label class="filebtn" for="libraryInput">＋ Chọn file và tải lên</label>
-      <input id="libraryInput" type="file" accept=".docx,.txt,.pdf,.xlsx,.xls,.jpg,.jpeg,.png,.webp">
-    </div>
-    <div id="libraryStatus" class="hint" aria-live="polite">Đang kết nối thư viện trực tuyến…</div>
-    <div id="libraryList" style="display:grid;gap:8px;margin-top:12px"></div>
-    <details style="margin-top:15px">
-      <summary>Đăng nhập quản trị</summary>
-      <div id="adminAuthBox" style="margin-top:10px">
-        <div class="row">
-          <div class="field"><label>Email quản trị</label><input id="adminEmail" type="email" autocomplete="username" placeholder="Email quản trị"></div>
-          <div class="field"><label>Mật khẩu</label><input id="adminPassword" type="password" autocomplete="current-password" placeholder="Mật khẩu Supabase"></div>
-        </div>
-        <div class="row" style="margin-top:10px"><button id="adminLoginBtn" type="button">Đăng nhập</button><button id="adminLogoutBtn" class="secondary hidden" type="button">Đăng xuất</button></div>
-        <div id="adminStatus" class="hint"></div>
-      </div>
-    </details>
+    <div id="libraryList" class="row"></div>
+    <div id="libraryStatus" class="hint" aria-live="polite"></div>
   </section>
   <div class="row" style="margin:0 0 15px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:700">
@@ -110,112 +95,50 @@ footer{text-align:center;color:#8992a6;font-size:12px;padding:0 16px 25px}
 </main>
 <footer>Quiz Master · Dữ liệu bài làm được xử lý ngay trên trình duyệt của bạn</footer>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 "use strict";
-// Thư viện dùng chung lưu trên Supabase Storage + Database.
-const SUPABASE_URL="https://xkkjjdipimwwnisecztd.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY="sb_publishable_rzzW9PL5Uc0np57Jyjqudg_AhHnt6bB";
-const ADMIN_EMAIL="nguyenthuphuong0977@gmail.com";
-const supabaseClient=window.supabase?.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
-let currentAdmin=null;
-
+// Thư viện file lưu bằng IndexedDB: tự còn sau khi đóng/mở lại website trên cùng trình duyệt.
+const DB_NAME="quiz-master-library", DB_STORE="documents";
+function openLibraryDB(){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(DB_NAME,1);
+    req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(DB_STORE))req.result.createObjectStore(DB_STORE,{keyPath:"id",autoIncrement:true})};
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  });
+}
+async function libraryRequest(mode,action){
+  const db=await openLibraryDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(DB_STORE,mode),store=tx.objectStore(DB_STORE);
+    const req=action(store);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+    tx.oncomplete=()=>db.close();tx.onerror=()=>reject(tx.error);
+  });
+}
+async function saveLibraryFile(file){
+  const record={name:file.name,type:file.type||"",blob:file,lastModified:file.lastModified,savedAt:Date.now()};
+  return libraryRequest("readwrite",store=>store.add(record));
+}
+async function getLibraryFiles(){return (await libraryRequest("readonly",store=>store.getAll()))||[]}
+async function deleteLibraryFile(id){await libraryRequest("readwrite",store=>store.delete(id));renderLibrary()}
 async function renderLibrary(){
-  const root=$("libraryList"); if(!root || !supabaseClient)return;
-  root.innerHTML="";
+  const root=$("libraryList");if(!root)return;root.innerHTML="";
   try{
-    const {data:rows,error}=await supabaseClient.from("quiz_lessons").select("id,title,file_path,created_at").order("created_at",{ascending:false});
-    if(error)throw error;
-    $("libraryStatus").textContent=rows.length?`${rows.length} bài đã được lưu trực tuyến.`:"Chưa có bài nào. M có thể thêm file Word ở phía trên.";
-    rows.forEach(row=>{
-      const card=document.createElement("div");
-      card.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:#fff";
-      const info=document.createElement("div");info.style.cssText="min-width:0;flex:1";
-      const title=document.createElement("b");title.textContent=row.title;title.style.cssText="display:block;overflow-wrap:anywhere";
-      const meta=document.createElement("small");meta.textContent="Bài ôn tập trực tuyến";meta.style.color="var(--muted)";
-      info.append(title,meta);
-      const actions=document.createElement("div");actions.className="row";
-      const open=document.createElement("button");open.type="button";open.className="secondary";open.textContent="Mở bài";
-      open.addEventListener("click",()=>openCloudLesson(row));
-      actions.append(open);
-      const rename=document.createElement("button");rename.type="button";rename.className="secondary";rename.textContent="Đổi tên";
-      rename.addEventListener("click",()=>renameCloudLesson(row));
-      const del=document.createElement("button");del.type="button";del.className="danger";del.textContent="Xóa";
-      del.addEventListener("click",()=>deleteCloudLesson(row));
-      actions.append(rename,del);
-      card.append(info,actions);root.append(card);
+    const files=await getLibraryFiles();
+    if(!files.length){$("libraryStatus").textContent="Chưa có bài nào. Bấm “Thêm file vào thư viện” để lưu bài Word đầu tiên.";return}
+    $("libraryStatus").textContent=files.length+" tài liệu đã lưu tự động trên trình duyệt này.";
+    files.forEach(file=>{
+      const wrap=document.createElement("div");wrap.className="row";wrap.style.cssText="border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff;margin:4px 4px 4px 0";
+      const open=document.createElement("button");open.className="secondary";open.textContent="📄 "+file.name;open.addEventListener("click",()=>openLibraryFile(file));
+      const del=document.createElement("button");del.className="danger";del.textContent="Xóa";del.addEventListener("click",()=>{if(confirm("Xóa "+file.name+" khỏi thư viện trên trình duyệt này?"))deleteLibraryFile(file.id)});
+      wrap.append(open,del);root.append(wrap);
     });
-  }catch(e){
-    console.error(e);
-    $("libraryStatus").textContent="Không tải được thư viện: "+(e.message||e);
-  }
+  }catch(e){$("libraryStatus").textContent="Trình duyệt không hỗ trợ lưu thư viện: "+e.message}
 }
-async function uploadCloudFile(file){
-  if(!supabaseClient)throw Error("Không khởi tạo được Supabase. Kiểm tra kết nối Internet.");
-  if(file.size>50*1024*1024)throw Error("File vượt quá giới hạn 50 MB.");
-  const safeName=file.name.replace(/[^a-zA-Z0-9._-]/g,"_");
-  const path=`${Date.now()}-${crypto.randomUUID()}-${safeName}`;
-  const {error:uploadError}=await supabaseClient.storage.from("quiz-files").upload(path,file,{upsert:false,contentType:file.type||"application/octet-stream"});
-  if(uploadError)throw uploadError;
-  const title=$("libraryTitleInput").value.trim()||file.name.replace(/\.[^.]+$/,"");
-  const {error:insertError}=await supabaseClient.from("quiz_lessons").insert({title,file_path:path});
-  if(insertError){
-    await supabaseClient.storage.from("quiz-files").remove([path]);
-    throw insertError;
-  }
-  $("libraryTitleInput").value="";
-  await renderLibrary();
-}
-async function openCloudLesson(row){
-  $("libraryStatus").textContent="Đang tải "+row.title+"…";
-  const {data,error}=await supabaseClient.storage.from("quiz-files").download(row.file_path);
-  if(error){$("libraryStatus").textContent="Không tải được file: "+error.message;return}
-  const filename=row.file_path.split("/").pop().replace(/^\d+-[0-9a-f-]+-/i,"");
-  const file=new File([data],filename,{type:data.type||""});
+async function openLibraryFile(record){
+  const file=new File([record.blob],record.name,{type:record.type,lastModified:record.lastModified||Date.now()});
   await loadFile(file);
-  if(allQuestions.length){
-    $("quizTitle").value=row.title;
-    $("libraryStatus").textContent=`Đã mở “${row.title}” · nhận diện ${allQuestions.length} câu. Bấm Bắt đầu làm bài để ôn tập.`;
-    window.scrollTo({top:0,behavior:"smooth"});
-  }
+  if(allQuestions.length){$("quizTitle").value=record.name.replace(/\.[^.]+$/,"");$("libraryStatus").textContent="Đã mở "+record.name+". Bấm “Bắt đầu làm bài” để vào ôn."}
 }
-async function renameCloudLesson(row){
-  const title=prompt("Nhập tên mới cho bài:",row.title);
-  if(title===null)return;
-  if(!title.trim())return alert("Tên bài không được để trống.");
-  const {error}=await supabaseClient.from("quiz_lessons").update({title:title.trim().slice(0,100)}).eq("id",row.id);
-  if(error)alert("Không đổi được tên: "+error.message);else renderLibrary();
-}
-async function deleteCloudLesson(row){
-  if(!confirm(`Xóa bài “${row.title}” khỏi thư viện trực tuyến?`))return;
-  const {error:dbError}=await supabaseClient.from("quiz_lessons").delete().eq("id",row.id);
-  if(dbError){alert("Không xóa được bài: "+dbError.message);return}
-  const {error:storageError}=await supabaseClient.storage.from("quiz-files").remove([row.file_path]);
-  if(storageError)alert("Đã xóa tên bài nhưng chưa xóa được file lưu trữ: "+storageError.message);
-  await renderLibrary();
-}
-async if(supabaseClient){
-  supabaseClient.auth.getSession().then(({data})=>{
-    const user=data.session?.user;
-    currentAdmin=user?.email?.toLowerCase()===ADMIN_EMAIL?user:null;
-    updateAdminUI();renderLibrary();
-  });
-  supabaseClient.auth.onAuthStateChange((_event,session)=>{
-    const user=session?.user;
-    currentAdmin=user?.email?.toLowerCase()===ADMIN_EMAIL?user:null;
-  });
-}else{
-  $("libraryStatus").textContent="Không tải được Supabase SDK. Kiểm tra Internet rồi tải lại trang.";
-}
-$("libraryInput").addEventListener("change",async e=>{
-  const file=e.target.files?.[0];if(!file)return;
-  $("libraryStatus").textContent="Đang tải file lên thư viện trực tuyến…";
-  try{await uploadCloudFile(file);$("libraryStatus").textContent="Đã lưu bài lên Supabase. Mọi thiết bị có thể nhìn thấy bài này."}
-  catch(err){console.error(err);$("libraryStatus").textContent="Không lưu được: "+(err.message||err)}
-  e.target.value="";
-});
-$("refreshLibraryBtn").addEventListener("click",renderLibrary);
-
 let allQuestions=[], quizQuestions=[], answers={}, current=0, submitted=false, lastResult=null;
 const $=id=>document.getElementById(id);
 const letters=["A","B","C","D","E","F"];
